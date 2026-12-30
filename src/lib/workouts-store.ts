@@ -1,10 +1,12 @@
 import { get, put } from "@vercel/blob";
 import { z } from "zod";
 
+import { syncActivityStreams, writeStreamCatalog } from "./activity-streams";
 import { extractRunBestEfforts, reduceAllTimeBestEfforts, type BestEfforts } from "./best-efforts";
 import { buildRunningProgress, RunningProgressSchema } from "./running-progress";
 import {
   computeSportSet,
+  createActivityReader,
   fetchActivities,
   fetchActivityDetail,
   fetchAllPublicActivities,
@@ -15,7 +17,7 @@ import {
   type SanitizedActivityDetail,
   type StravaActivity,
 } from "./strava";
-import { readZoneHistory, syncZoneHistory, zoneEntry, type ZoneHistory } from "./zone-store";
+import { syncZoneHistory, zoneEntry, type ZoneHistory } from "./zone-store";
 
 const WORKOUTS_BLOB_PATH = "workouts.json";
 // Keep progress out of the recent activity payload shared with the home page.
@@ -130,15 +132,8 @@ function progressFromDocument(doc: WorkoutsDocument, history: ZoneHistory | null
 }
 
 export async function loadRunningProgress() {
-  // Rebuild older reports from history until the next sync writes the current format.
-  const report = await readPrivateJson(PROGRESS_BLOB_PATH, RunningProgressSchema.nullable().catch(null));
-  if (report) return report;
-
-  // The first deploy can use the existing history before the next nightly sync, without a Strava request.
-  const doc = await readWorkoutsDocument();
-  if (!doc) return null;
-  const snapshot = await readZoneHistory();
-  return progressFromDocument(doc, snapshot?.history ?? null);
+  // Page requests only read the prepared chart. The scheduled sync owns rebuilds.
+  return readPrivateJson(PROGRESS_BLOB_PATH, RunningProgressSchema.nullable().catch(null));
 }
 
 /** Expects activities sorted newest first. */
@@ -266,25 +261,12 @@ export async function syncWorkoutsStore() {
   };
 
   await writeWorkoutsDocument(doc);
-  // Only a full sync may prune historical runs. The one-page seed is intentionally excluded.
-  const history = await syncZoneHistory(doc.activities);
+  const reader = createActivityReader();
+  const paths = await syncActivityStreams(summaries, reader);
+  await writeStreamCatalog(summaries);
+  const history = await syncZoneHistory(doc.activities, paths, reader);
   await putPrivateJson(PROGRESS_BLOB_PATH, progressFromDocument(doc, history));
   return doc;
-}
-
-/** First visit before nightly sync: one Strava page so the site is not empty. */
-export async function seedWorkoutsStoreFromOnePage() {
-  const summaries = await fetchActivities(1, RECENT_ACTIVITIES_PAGE_SIZE);
-  const activities = summaries.map((summary) => storedFromListActivity(summary));
-
-  const doc: WorkoutsDocument = {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    backfillComplete: false,
-    activities,
-  };
-
-  return writeWorkoutsDocument(doc);
 }
 
 function toClientActivity(stored: StoredActivity): SanitizedActivity {
@@ -292,24 +274,13 @@ function toClientActivity(stored: StoredActivity): SanitizedActivity {
   return SanitizedActivitySchema.parse(stored);
 }
 
-/** Site blob missing (first deploy, before the nightly sync): derive it once from the full blob, or seed. */
-async function ensureSiteDocument(): Promise<SiteDocument> {
-  const site = await readSiteDocument();
-  if (site) return site;
-
-  const doc = await readWorkoutsDocument();
-  if (!doc || doc.activities.length === 0) {
-    return seedWorkoutsStoreFromOnePage();
-  }
-  return writeSiteDocument(doc);
-}
-
 export async function loadWorkoutsForSite(): Promise<WorkoutsLoaderData> {
   if (!blobConfigured()) {
     return loadWorkoutsLiveFallback();
   }
 
-  const site = await ensureSiteDocument();
+  const site = await readSiteDocument();
+  if (!site) return { activities: [], bestEfforts: null };
   return { activities: site.activities.map(toClientActivity), bestEfforts: site.bestEfforts };
 }
 
@@ -330,9 +301,9 @@ export function storedToActivityDetail(stored: StoredActivity): SanitizedActivit
 
 export async function loadActivityDetailBySlug(slug: string): Promise<SanitizedActivityDetail> {
   if (blobConfigured()) {
-    const site = await ensureSiteDocument();
+    const site = await readSiteDocument();
     // older activities are not in the site blob; the route redirects to /workout
-    const stored = site.activities.find((activity) => activity.slug === slug);
+    const stored = site?.activities.find((activity) => activity.slug === slug);
     if (!stored) throw new Error(`Activity not found: ${slug}`);
     if (stored.calories !== undefined) {
       return storedToActivityDetail(stored);

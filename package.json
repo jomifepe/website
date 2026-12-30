@@ -6,6 +6,7 @@
     "dev": "vite dev --port 3000",
     "build": "vite build",
     "preview": "vite preview",
+    "workouts:replay": "bun tools/replay-workout-progress.ts",
     "test": "vitest run",
     "format": "oxfmt --check",
     "format:fix": "oxfmt",

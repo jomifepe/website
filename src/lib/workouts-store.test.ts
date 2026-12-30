@@ -1,7 +1,7 @@
-import { get, put } from "@vercel/blob";
+import { get, list, put } from "@vercel/blob";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createZoneReader, fetchActivityDetail, fetchAllPublicActivities, sanitizeActivity } from "./strava";
+import { createActivityReader, fetchActivityDetail, fetchAllPublicActivities, sanitizeActivity } from "./strava";
 import {
   loadRunningProgress,
   loadWorkoutsForSite,
@@ -10,26 +10,35 @@ import {
   syncWorkoutsStore,
 } from "./workouts-store";
 
-vi.mock("@vercel/blob", () => ({ get: vi.fn(), put: vi.fn() }));
+vi.mock("@vercel/blob", () => ({ get: vi.fn(), put: vi.fn(), list: vi.fn(), del: vi.fn() }));
 vi.mock(import("./strava"), async (importOriginal) => ({
   ...(await importOriginal()),
   fetchAllPublicActivities: vi.fn(),
   fetchActivityDetail: vi.fn(),
-  createZoneReader: vi.fn(),
+  createActivityReader: vi.fn(),
 }));
 
 const now = new Date("2026-11-21T12:00:00Z");
 
 function mockBlobs(blobs: Map<string, string>) {
+  const archives = new Map<string, Blob>();
+  vi.mocked(list).mockImplementation(
+    async () =>
+      ({
+        blobs: [...archives.keys()].map((pathname) => ({ pathname })),
+        hasMore: false,
+      }) as Awaited<ReturnType<typeof list>>,
+  );
   vi.mocked(get).mockImplementation(async (path) => {
-    const body = blobs.get(path);
+    const body = archives.get(path) ?? blobs.get(path);
     if (!body) return null;
     return { statusCode: 200, stream: new Blob([body]).stream(), blob: { etag: "test-tag" } } as NonNullable<
       Awaited<ReturnType<typeof get>>
     >;
   });
   vi.mocked(put).mockImplementation(async (path, body) => {
-    blobs.set(path, String(body));
+    if (body instanceof Uint8Array) archives.set(path, new Blob([new Uint8Array(body)]));
+    else blobs.set(path, String(body));
     return { pathname: path } as Awaited<ReturnType<typeof put>>;
   });
 }
@@ -67,7 +76,7 @@ describe("running progress storage", () => {
     vi.unstubAllEnvs();
   });
 
-  it("uses the current history before the first sync and reads just the report after that", async () => {
+  it("only loads prepared reports on page visits and reuses private streams on later syncs", async () => {
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "test");
     vi.useFakeTimers();
     vi.setSystemTime(now);
@@ -92,20 +101,30 @@ describe("running progress storage", () => {
     ]);
     mockBlobs(blobs);
 
-    const initial = await loadRunningProgress();
-    expect(initial?.series.length).toBeGreaterThan(0);
-    expect(initial?.version).toBe(6);
+    expect(await loadRunningProgress()).toBeNull();
+    expect(await loadWorkoutsForSite()).toEqual({ activities: [], bestEfforts: null });
     blobs.set("workouts-progress-v6.json", JSON.stringify({ version: 5, through: "2026-11-20", series: [] }));
-    expect(await loadRunningProgress()).toEqual(initial);
+    expect(await loadRunningProgress()).toBeNull();
+    expect(vi.mocked(get).mock.calls.map(([path]) => path)).toEqual([
+      "workouts-progress-v6.json",
+      "workouts-site.json",
+      "workouts-progress-v6.json",
+    ]);
+    expect(list).not.toHaveBeenCalled();
     expect(put).not.toHaveBeenCalled();
 
     vi.mocked(fetchAllPublicActivities).mockResolvedValue(summaries);
     const zoneForRun = vi.fn().mockResolvedValue({ min: 124, max: 153, time: 710 });
-    const totalsForRun = vi.fn().mockResolvedValue({ seconds: 700, meters: 2000, beats: 1600 });
-    vi.mocked(createZoneReader).mockResolvedValue({ zoneForRun, totalsForRun });
+    const streamsForActivity = vi.fn().mockResolvedValue({
+      time: { data: Array.from({ length: 71 }, (_, i) => 10 * i) },
+      velocity_smooth: { data: Array(71).fill(1000 / 350) },
+      heartrate: { data: Array(71).fill(140) },
+      moving: { data: Array(71).fill(true) },
+    });
+    vi.mocked(createActivityReader).mockReturnValue({ zoneForRun, streamsForActivity });
     await syncWorkoutsStore();
     expect(zoneForRun).toHaveBeenCalledTimes(3);
-    expect(totalsForRun).toHaveBeenCalledTimes(3);
+    expect(streamsForActivity).toHaveBeenCalledTimes(3);
     expect(put).toHaveBeenCalledWith(
       "workouts-zone2-v2.json",
       expect.any(String),
@@ -136,10 +155,11 @@ describe("running progress storage", () => {
     );
     expect(blobs.get("workouts-site.json")).not.toContain("zoneTotals");
     blobs.delete("workouts-progress-v6.json");
-    expect(await loadRunningProgress()).toEqual(report);
+    expect(await loadRunningProgress()).toBeNull();
     await syncWorkoutsStore();
-    expect(totalsForRun).toHaveBeenCalledTimes(3);
-    expect(createZoneReader).toHaveBeenCalledTimes(1);
+    expect(streamsForActivity).toHaveBeenCalledTimes(3);
+    expect(zoneForRun).toHaveBeenCalledTimes(3);
+    expect(await loadRunningProgress()).toEqual(report);
     expect(vi.mocked(put).mock.calls.filter(([name]) => name === "workouts-zone2-v2.json")).toHaveLength(1);
   });
 
@@ -165,10 +185,14 @@ describe("running progress storage", () => {
       ]),
     );
     vi.mocked(fetchAllPublicActivities).mockResolvedValue(summaries);
+    const zoneForRun = vi.fn();
+    const streamsForActivity = vi.fn().mockResolvedValue({ time: { data: [0, 1] } });
+    vi.mocked(createActivityReader).mockReturnValue({ zoneForRun, streamsForActivity });
     vi.mocked(fetchActivityDetail).mockImplementation(async (id) => summaries[id - 1]);
     const synced = await syncWorkoutsStore();
     expect(synced.backfillComplete).toBe(false);
     expect((await loadWorkoutsForSite()).bestEfforts).toEqual({ km5: 1500 });
-    expect(createZoneReader).not.toHaveBeenCalled();
+    expect(zoneForRun).not.toHaveBeenCalled();
+    expect(streamsForActivity).toHaveBeenCalledTimes(20);
   });
 });

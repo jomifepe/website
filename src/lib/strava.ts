@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { decodePolyline, polylineToSvgPath } from "./polyline";
-import { ActivityZoneSchema, measureZonePace, type HeartRateRange } from "./zone-pace";
+import { ActivityZoneSchema } from "./zone-pace";
 
 /** https://developers.strava.com/docs/reference/#api-models-SportType */
 const sportTypeValues = [
@@ -98,6 +98,21 @@ const StravaActivitySchema = z.object({
 
 export type StravaActivity = z.infer<typeof StravaActivitySchema>;
 
+// The private stream catalog needs timing and training metadata but no route, title or location.
+export const StreamCatalogSchema = z.array(
+  StravaActivitySchema.pick({
+    id: true,
+    sport_type: true,
+    start_date_local: true,
+    distance: true,
+    moving_time: true,
+    elapsed_time: true,
+    total_elevation_gain: true,
+    has_heartrate: true,
+    average_heartrate: true,
+  }),
+);
+
 const StravaBestEffortSchema = z.object({
   distance: z.number(),
   elapsed_time: z.number(),
@@ -193,16 +208,20 @@ const ActivityZonesSchema = z.array(
   }),
 );
 
-/** Reuse one short-lived access token for a batch. Only return the derived totals to storage. */
-export async function createZoneReader() {
-  const { access_token } = await refreshAccessToken();
+/** Reuse one short-lived access token for a batch of private sync requests. */
+export function createActivityReader() {
+  let token: ReturnType<typeof refreshAccessToken> | undefined;
 
-  const read = async (id: number, path: string) => {
+  const read = async (id: number, path: string): Promise<unknown> => {
+    token ??= refreshAccessToken();
+    const { access_token } = await token;
     const response = await fetch(`https://www.strava.com/api/v3/activities/${id}/${path}`, {
       headers: { Authorization: `Bearer ${access_token}` },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error(`Strava zone data request failed (${response.status})`);
+    // Strava can list a manual workout but return 404 for its streams.
+    if (response.status === 404 && path.startsWith("streams?")) return { unavailable: true };
+    if (!response.ok) throw new Error(`Strava activity data request failed (${response.status})`);
     return response.json();
   };
 
@@ -213,9 +232,8 @@ export async function createZoneReader() {
       const zone = heartRate?.distribution_buckets[1];
       return zone === undefined ? null : ActivityZoneSchema.parse(zone);
     },
-    async totalsForRun(id: number, zone: HeartRateRange) {
-      const streams = await read(id, "streams?keys=time,velocity_smooth,heartrate,moving&key_by_type=true");
-      return measureZonePace(streams, zone);
+    async streamsForActivity(id: number) {
+      return read(id, "streams?keys=time,heartrate,velocity_smooth,distance,altitude,cadence,moving&key_by_type=true");
     },
   };
 }

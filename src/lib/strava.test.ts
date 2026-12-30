@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  createZoneReader,
+  createActivityReader,
   fetchAllPublicActivities,
   activitySlug,
   computeSportSet,
@@ -133,12 +133,21 @@ describe("Strava history requests", () => {
     mockStrava()
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json([{ type: "heartrate", distribution_buckets: [] }]));
-    const reader = await createZoneReader();
+    const reader = createActivityReader();
     expect(await reader.zoneForRun(15)).toBeNull();
     expect(await reader.zoneForRun(16)).toBeNull();
   });
 
-  it("reads Zone 2 from heart-rate buckets and requests only the four required streams", async () => {
+  it("marks unavailable streams without treating authorization errors as empty data", async () => {
+    mockStrava()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const reader = createActivityReader();
+    expect(await reader.streamsForActivity(1)).toEqual({ unavailable: true });
+    await expect(reader.streamsForActivity(2)).rejects.toThrow("403");
+  });
+
+  it("requests all seven training streams without GPS and reuses a token for zones", async () => {
     const api = mockStrava()
       .mockResolvedValueOnce(
         Response.json([
@@ -167,13 +176,15 @@ describe("Strava history requests", () => {
         }),
       )
       .mockResolvedValueOnce(new Response(null, { status: 429 }));
-    const reader = await createZoneReader();
+    const reader = createActivityReader();
     const zone = await reader.zoneForRun(15);
     expect(zone).toEqual({ min: 124, max: 153, time: 900 });
-    if (!zone) throw new Error("Missing zone");
-    expect(await reader.totalsForRun(15, zone)).toMatchObject({ seconds: 2, meters: 6 });
-    expect(api.mock.calls[2][0]).toContain("/15/streams?keys=time,velocity_smooth,heartrate,moving&key_by_type=true");
-    await expect(reader.totalsForRun(16, zone)).rejects.toThrow("429");
+
+    expect(await reader.streamsForActivity(15)).toMatchObject({ time: { data: [0, 2] } });
+    expect(api.mock.calls[2][0]).toContain(
+      "/15/streams?keys=time,heartrate,velocity_smooth,distance,altitude,cadence,moving&key_by_type=true",
+    );
+    await expect(reader.streamsForActivity(16)).rejects.toThrow("429");
     expect(api).toHaveBeenCalledTimes(4);
   });
 });

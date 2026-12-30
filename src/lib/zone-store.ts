@@ -1,16 +1,17 @@
 import { get, put } from "@vercel/blob";
 import { z } from "zod";
 
-import { computeSportSet, createZoneReader } from "./strava";
+import { readActivityStreams } from "./activity-streams";
+import { computeSportSet, type createActivityReader } from "./strava";
 import type { StoredActivity } from "./workouts-store";
-import { ZoneMeasurementSchema } from "./zone-pace";
+import { measureZonePace, ZoneMeasurementSchema } from "./zone-pace";
 
 const ZONE_BLOB_PATH = "workouts-zone2-v2.json";
 // Leave room for activity pages and best-effort details in Strava's 15-minute read budget.
 const RUNS_PER_SYNC = 12;
 
 // Every completed run has an entry, even when Strava has no usable Zone 2 samples.
-const ZoneEntrySchema = ZoneMeasurementSchema.extend({ fingerprint: z.string() });
+const ZoneEntrySchema = ZoneMeasurementSchema.extend({ fingerprint: z.string(), streamPath: z.string().optional() });
 
 export const ZoneHistorySchema = z.object({
   version: z.literal(2),
@@ -57,26 +58,38 @@ export async function readZoneHistory() {
 }
 
 /** Call only with a complete newest-first activity list. Removed runs are pruned on every sync. */
-export async function syncZoneHistory(activities: Activity[]) {
+export async function syncZoneHistory(
+  activities: Activity[],
+  paths: Map<number, string>,
+  reader: Pick<ReturnType<typeof createActivityReader>, "zoneForRun">,
+) {
   const snapshot = await readZoneHistory();
   const previous = snapshot?.history ?? null;
   const runs: ZoneHistory["runs"] = {};
-  const pending: Activity[] = [];
+  const pending: { activity: Activity; path: string }[] = [];
+  let migrated = false;
   for (const activity of activities) {
     if (!eligible(activity)) continue;
     const entry = zoneEntry(activity, previous);
-    if (entry) runs[activity.stravaId] = entry;
-    else pending.push(activity);
+    const path = paths.get(activity.stravaId);
+    if (entry && (!entry.streamPath || entry.streamPath === path)) {
+      // Existing backfills predate the compressed archive. Adopt the matching path once.
+      if (path && !entry.streamPath) migrated = true;
+      runs[activity.stravaId] = { ...entry, streamPath: path };
+    } else if (path) {
+      pending.push({ activity, path });
+    }
   }
 
   if (pending.length) {
     try {
-      const reader = await createZoneReader();
-      for (const activity of pending.slice(0, RUNS_PER_SYNC)) {
+      for (const { activity, path } of pending.slice(0, RUNS_PER_SYNC)) {
         const id = activity.stravaId;
+        const streams = await readActivityStreams(path);
+        if (!streams) continue;
         const zone = await reader.zoneForRun(id);
-        const totals = zone?.time ? await reader.totalsForRun(id, zone) : null;
-        runs[id] = { fingerprint: fingerprint(activity), zone, totals };
+        const totals = zone?.time ? measureZonePace(streams, zone) : null;
+        runs[id] = { fingerprint: fingerprint(activity), streamPath: path, zone, totals };
       }
     } catch {
       // Stop on a failed request (including rate limits). Save completed work and retry next sync.
@@ -84,7 +97,8 @@ export async function syncZoneHistory(activities: Activity[]) {
     }
   }
   if (!previous && !Object.keys(runs).length) return null;
-  if (previous && !pending.length && Object.keys(runs).length === Object.keys(previous.runs).length) return previous;
+  if (previous && !migrated && !pending.length && Object.keys(runs).length === Object.keys(previous.runs).length)
+    return previous;
 
   const history = ZoneHistorySchema.parse({ version: 2, runs });
   await put(ZONE_BLOB_PATH, JSON.stringify(history), {
