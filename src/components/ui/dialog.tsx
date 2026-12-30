@@ -49,7 +49,7 @@ function DialogContent(props: ComponentProps<typeof DialogPrimitive.Content>) {
         {children}
         <DialogPrimitive.Close
           data-slot="dialog-close-button"
-          className="absolute right-4 top-4 rounded-sm text-foreground/40 transition-colors hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground cursor-pointer"
+          className="absolute right-1 top-1 grid size-11 place-items-center rounded-lg text-foreground-muted transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground cursor-pointer"
           aria-label="close"
         >
           <svg

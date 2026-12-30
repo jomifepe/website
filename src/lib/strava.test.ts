@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createZoneReader,
+  fetchAllPublicActivities,
   activitySlug,
   computeSportSet,
   groupActivitiesByWeek,
@@ -97,5 +99,71 @@ describe("groupActivitiesByWeek", () => {
     const now = new Date(2026, 8, 13, 23); // Sunday, Sept 13
     const { current } = groupActivitiesByWeek([withDate("2026-09-07")], now);
     expect(current).toHaveLength(1);
+  });
+});
+
+function mockStrava() {
+  vi.stubEnv("STRAVA_CLIENT_ID", "test");
+  vi.stubEnv("STRAVA_CLIENT_SECRET", "test");
+  vi.stubEnv("STRAVA_REFRESH_TOKEN", "test");
+  const api = vi.fn().mockResolvedValueOnce(Response.json({ access_token: "access", refresh_token: "test" }));
+  vi.stubGlobal("fetch", api);
+  return api;
+}
+
+describe("Strava history requests", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("continues after private and short pages and stops at the first empty unfiltered page", async () => {
+    const api = mockStrava()
+      .mockResolvedValueOnce(Response.json([makeActivity({ id: 1 }), makeActivity({ id: 2, private: true })]))
+      .mockResolvedValueOnce(Response.json([makeActivity({ id: 3, private: true })]))
+      .mockResolvedValueOnce(Response.json([makeActivity({ id: 4 })]))
+      .mockResolvedValueOnce(Response.json([makeActivity({ id: 4 }), makeActivity({ id: 5 })]))
+      .mockResolvedValueOnce(Response.json([]));
+    expect((await fetchAllPublicActivities(2)).map((a) => a.id)).toEqual([1, 4, 5]);
+    expect(api).toHaveBeenCalledTimes(6);
+    expect(api.mock.calls[5][0]).toContain("page=5&per_page=2");
+  });
+
+  it("reads Zone 2 from heart-rate buckets and requests only the four required streams", async () => {
+    const api = mockStrava()
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            type: "power",
+            distribution_buckets: [
+              { min: 0, max: 99 },
+              { min: 100, max: 200 },
+            ],
+          },
+          {
+            type: "heartrate",
+            distribution_buckets: [
+              { min: 0, max: 123 },
+              { min: 124, max: 153, time: 900 },
+            ],
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          time: { data: [0, 2] },
+          distance: { data: [0, 6] },
+          heartrate: { data: [140, 150] },
+          moving: { data: [true, true] },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    const reader = await createZoneReader();
+    const zone = await reader.zoneForRun(15);
+    expect(zone).toEqual({ min: 124, max: 153 });
+    expect(await reader.totalsForRun(15, zone)).toMatchObject({ seconds: 2, meters: 6 });
+    expect(api.mock.calls[2][0]).toContain("/15/streams?keys=time,distance,heartrate,moving&key_by_type=true");
+    await expect(reader.totalsForRun(16, zone)).rejects.toThrow("429");
+    expect(api).toHaveBeenCalledTimes(4);
   });
 });

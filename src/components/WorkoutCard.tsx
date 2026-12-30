@@ -317,8 +317,8 @@ function RoutePreview(props: RoutePreviewProps) {
   const { d } = props;
 
   return (
-    <div className="absolute top-1/2 right-2 -translate-y-1/2 pointer-events-none">
-      <svg viewBox="0 0 100 100" className="h-12 w-12" xmlns="http://www.w3.org/2000/svg">
+    <div className="shrink-0 self-center pointer-events-none">
+      <svg viewBox="0 0 100 100" className="size-8 sm:size-12" xmlns="http://www.w3.org/2000/svg">
         <path
           d={d}
           stroke="currentColor"

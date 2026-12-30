@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { decodePolyline, polylineToSvgPath } from "./polyline";
+import { HeartRateRangeSchema, measureZonePace, type HeartRateRange } from "./zone-pace";
 
 /** https://developers.strava.com/docs/reference/#api-models-SportType */
 const sportTypeValues = [
@@ -133,12 +134,6 @@ async function refreshAccessToken() {
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error("Strava token refresh failed:", {
-      status: response.status,
-      statusText: response.statusText,
-      body: errorText,
-    });
     throw new Error(`Failed to refresh Strava access token: ${response.status} ${response.statusText}`);
   }
 
@@ -152,46 +147,76 @@ async function refreshAccessToken() {
   return tokenData;
 }
 
-export async function fetchActivities(page: number, perPage: number) {
-  const tokenData = await refreshAccessToken();
-
+async function fetchActivityPage(accessToken: string, page: number, perPage: number) {
   const url = new URL("https://www.strava.com/api/v3/athlete/activities");
   url.searchParams.append("page", page.toString());
   url.searchParams.append("per_page", perPage.toString());
 
   const response = await fetch(url.toString(), {
     headers: {
-      Authorization: `Bearer ${tokenData.access_token}`,
+      Authorization: `Bearer ${accessToken}`,
     },
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error("Strava activities fetch failed:", {
-      status: response.status,
-      statusText: response.statusText,
-      body: errorText,
-    });
     throw new Error(`Failed to fetch Strava activities: ${response.status} ${response.statusText}`);
   }
 
-  const data = await response.json();
-  const activities = z
-    .array(StravaActivitySchema)
-    .parse(data)
-    .filter((activity) => !activity.private);
+  return z.array(StravaActivitySchema).parse(await response.json());
+}
 
-  return activities;
+export async function fetchActivities(page: number, perPage: number) {
+  const { access_token } = await refreshAccessToken();
+  const activities = await fetchActivityPage(access_token, page, perPage);
+  return activities.filter((activity) => !activity.private);
 }
 
 export async function fetchAllPublicActivities(perPage = 200) {
-  const all: StravaActivity[] = [];
+  const { access_token } = await refreshAccessToken();
+  const all = new Map<number, StravaActivity>();
   for (let page = 1; page <= 50; page++) {
-    const batch = await fetchActivities(page, perPage);
-    all.push(...batch);
-    if (batch.length < perPage) break;
+    const batch = await fetchActivityPage(access_token, page, perPage);
+    // Strava can return short pages. Only an empty unfiltered page ends the history.
+    if (!batch.length) return [...all.values()];
+    for (const activity of batch) {
+      if (!activity.private) all.set(activity.id, activity);
+    }
   }
-  return all;
+  // Never replace a complete history or prune saved measurements with a truncated list.
+  throw new Error("Strava activity history exceeded the sync page limit");
+}
+
+const ActivityZonesSchema = z.array(
+  z.object({
+    type: z.string(),
+    distribution_buckets: z.array(z.object({ min: z.number(), max: z.number() })),
+  }),
+);
+
+/** Reuse one short-lived access token for a batch. Only return the derived totals to storage. */
+export async function createZoneReader() {
+  const { access_token } = await refreshAccessToken();
+
+  const read = async (id: number, path: string) => {
+    const response = await fetch(`https://www.strava.com/api/v3/activities/${id}/${path}`, {
+      headers: { Authorization: `Bearer ${access_token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new Error(`Strava zone data request failed (${response.status})`);
+    return response.json();
+  };
+
+  return {
+    async zoneForRun(id: number) {
+      const zones = ActivityZonesSchema.parse(await read(id, "zones"));
+      const heartRate = zones.find((item) => item.type === "heartrate");
+      return HeartRateRangeSchema.parse(heartRate?.distribution_buckets[1]);
+    },
+    async totalsForRun(id: number, zone: HeartRateRange) {
+      const streams = await read(id, "streams?keys=time,distance,heartrate,moving&key_by_type=true");
+      return measureZonePace(streams, zone);
+    },
+  };
 }
 
 /** Non-reversible FNV-1a hash of the activity's start time — used as a URL slug. */

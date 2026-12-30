@@ -2,6 +2,7 @@ import { get, put } from "@vercel/blob";
 import { z } from "zod";
 
 import { extractRunBestEfforts, reduceAllTimeBestEfforts, type BestEfforts } from "./best-efforts";
+import { buildRunningProgress, RunningProgressSchema } from "./running-progress";
 import {
   computeSportSet,
   fetchActivities,
@@ -14,9 +15,11 @@ import {
   type SanitizedActivityDetail,
   type StravaActivity,
 } from "./strava";
+import { readZoneHistory, syncZoneHistory, zoneEntry, type ZoneHistory } from "./zone-store";
 
 const WORKOUTS_BLOB_PATH = "workouts.json";
-// pages read this small blob; the full history is only read by the nightly sync
+// Keep progress out of the recent activity payload shared with the home page.
+const PROGRESS_BLOB_PATH = "workouts-progress.json";
 const SITE_BLOB_PATH = "workouts-site.json";
 // current week + last week + slack for the doc being up to a day old
 const SITE_WINDOW_DAYS = 15;
@@ -100,24 +103,42 @@ function emptyDocument(): WorkoutsDocument {
   };
 }
 
-export async function readWorkoutsDocument(): Promise<WorkoutsDocument | null> {
+async function readPrivateJson<T>(path: string, schema: z.ZodType<T>): Promise<T | null> {
   if (!blobConfigured()) return null;
 
-  const result = await get(WORKOUTS_BLOB_PATH, { access: "private" });
+  const result = await get(path, { access: "private" });
   if (!result || result.statusCode !== 200 || !result.stream) return null;
 
   const text = await new Response(result.stream).text();
-  return WorkoutsDocumentSchema.parse(JSON.parse(text));
+  return schema.parse(JSON.parse(text));
+}
+
+export async function readWorkoutsDocument(): Promise<WorkoutsDocument | null> {
+  return readPrivateJson(WORKOUTS_BLOB_PATH, WorkoutsDocumentSchema);
 }
 
 async function readSiteDocument(): Promise<SiteDocument | null> {
-  if (!blobConfigured()) return null;
+  return readPrivateJson(SITE_BLOB_PATH, SiteDocumentSchema);
+}
 
-  const result = await get(SITE_BLOB_PATH, { access: "private" });
-  if (!result || result.statusCode !== 200 || !result.stream) return null;
+function progressFromDocument(doc: WorkoutsDocument, history: ZoneHistory | null) {
+  const runs = doc.activities.map((activity) => ({
+    ...activity,
+    zoneTotals: zoneEntry(activity, history)?.totals,
+  }));
+  return buildRunningProgress(runs, doc.updatedAt.slice(0, 10), history?.zone);
+}
 
-  const text = await new Response(result.stream).text();
-  return SiteDocumentSchema.parse(JSON.parse(text));
+export async function loadRunningProgress() {
+  // Rebuild older reports from history until the next sync writes the current format.
+  const report = await readPrivateJson(PROGRESS_BLOB_PATH, RunningProgressSchema.nullable().catch(null));
+  if (report) return report;
+
+  // The first deploy can use the existing history before the next nightly sync, without a Strava request.
+  const doc = await readWorkoutsDocument();
+  if (!doc) return null;
+  const snapshot = await readZoneHistory();
+  return progressFromDocument(doc, snapshot?.history ?? null);
 }
 
 /** Expects activities sorted newest first. */
@@ -145,6 +166,11 @@ async function putPrivateJson(path: string, value: unknown) {
 
 async function writeSiteDocument(doc: WorkoutsDocument) {
   const site = buildSiteDocument(doc);
+  // Discovering older pages can exceed the detail budget. Keep known records visible while
+  // filling the gaps, but never carry over an effort from a removed activity.
+  if (!doc.backfillComplete && (await readSiteDocument())?.bestEfforts) {
+    site.bestEfforts = reduceAllTimeBestEfforts(doc.activities);
+  }
   await putPrivateJson(SITE_BLOB_PATH, site);
   return site;
 }
@@ -240,6 +266,9 @@ export async function syncWorkoutsStore() {
   };
 
   await writeWorkoutsDocument(doc);
+  // Only a full sync may prune historical runs. The one-page seed is intentionally excluded.
+  const history = await syncZoneHistory(doc.activities);
+  await putPrivateJson(PROGRESS_BLOB_PATH, progressFromDocument(doc, history));
   return doc;
 }
 
@@ -259,8 +288,8 @@ export async function seedWorkoutsStoreFromOnePage() {
 }
 
 function toClientActivity(stored: StoredActivity): SanitizedActivity {
-  const { stravaId: _id, calories: _calories, runBestEfforts: _efforts, ...activity } = stored;
-  return activity;
+  // Allow-list the recent workout fields. New storage-only fields must never leak to clients.
+  return SanitizedActivitySchema.parse(stored);
 }
 
 /** Site blob missing (first deploy, before the nightly sync): derive it once from the full blob, or seed. */
@@ -293,9 +322,8 @@ async function loadWorkoutsLiveFallback(): Promise<WorkoutsLoaderData> {
 }
 
 export function storedToActivityDetail(stored: StoredActivity): SanitizedActivityDetail {
-  const { stravaId: _id, runBestEfforts: _efforts, ...rest } = stored;
   return {
-    ...rest,
+    ...toClientActivity(stored),
     calories: stored.calories ?? null,
   };
 }

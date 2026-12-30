@@ -63,7 +63,7 @@ function ThemeToggle() {
     <Tooltip delayDuration={500}>
       <TooltipTrigger asChild>
         <motion.button
-          className="relative flex h-10 w-10 items-center justify-center rounded-lg text-foreground/50 hover:text-foreground hover:bg-foreground/10 bg-foreground/5 focus-visible:bg-foreground/10 transition-[background-color] focus-visible:outline-none overflow-hidden cursor-pointer"
+          className="relative flex h-10 w-10 items-center justify-center rounded-lg text-foreground/50 hover:text-foreground hover:bg-foreground/10 bg-foreground/5 focus-visible:bg-foreground/10 transition-[background-color] focus-visible:outline-2 focus-visible:outline-foreground overflow-hidden cursor-pointer"
           onClick={toggleTheme}
           aria-label={nextLabel}
           whileTap={{ scale: 0.88 }}

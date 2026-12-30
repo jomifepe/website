@@ -44,7 +44,7 @@ export function useCardItemWrapperProps(className?: string) {
     className: cn(
       "relative flex cursor-pointer items-start gap-4 rounded-lg",
       "-mx-2 px-2 py-2 md:-mx-3 md:px-3 md:py-3",
-      "transition-colors focus-visible:outline-none",
+      "transition-colors focus-visible:outline-2 focus-visible:outline-foreground",
       slideHighlight !== null ? "z-10" : "hover:bg-foreground/7 focus-visible:bg-foreground/7",
       className,
     ),
