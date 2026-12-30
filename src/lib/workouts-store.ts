@@ -19,7 +19,7 @@ import { readZoneHistory, syncZoneHistory, zoneEntry, type ZoneHistory } from ".
 
 const WORKOUTS_BLOB_PATH = "workouts.json";
 // Keep progress out of the recent activity payload shared with the home page.
-const PROGRESS_BLOB_PATH = "workouts-progress.json";
+const PROGRESS_BLOB_PATH = "workouts-progress-v6.json";
 const SITE_BLOB_PATH = "workouts-site.json";
 // current week + last week + slack for the doc being up to a day old
 const SITE_WINDOW_DAYS = 15;
@@ -124,9 +124,9 @@ async function readSiteDocument(): Promise<SiteDocument | null> {
 function progressFromDocument(doc: WorkoutsDocument, history: ZoneHistory | null) {
   const runs = doc.activities.map((activity) => ({
     ...activity,
-    zoneTotals: zoneEntry(activity, history)?.totals,
+    zoneMeasurement: zoneEntry(activity, history),
   }));
-  return buildRunningProgress(runs, doc.updatedAt.slice(0, 10), history?.zone);
+  return buildRunningProgress(runs, doc.updatedAt.slice(0, 10));
 }
 
 export async function loadRunningProgress() {

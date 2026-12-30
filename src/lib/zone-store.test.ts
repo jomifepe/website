@@ -10,7 +10,7 @@ vi.mock(import("./strava"), async (importOriginal) => ({
   createZoneReader: vi.fn(),
 }));
 
-const zone = { min: 124, max: 153 };
+const zone = { min: 124, max: 153, time: 610 };
 const totals = { seconds: 600, meters: 1600, beats: 1420 };
 
 function activity(stravaId: number) {
@@ -44,31 +44,35 @@ describe("private Zone 2 history", () => {
     vi.resetAllMocks();
   });
 
-  it("uses the most recent eligible run for the initial range and limits the batch without dropping work", async () => {
+  it("uses each run’s own zone and resumes a limited batch without dropping work", async () => {
     const reader = mockHistory(null);
+    const olderZone = { min: 126, max: 156, time: 640 };
+    reader.zoneForRun.mockResolvedValueOnce(zone).mockResolvedValueOnce(olderZone);
     const runs = Array.from({ length: 14 }, (_, index) => activity(index + 10));
     const first = await syncZoneHistory([
       { ...activity(1), sport_type: "Ride" },
       { ...activity(2), has_heartrate: false },
       ...runs,
     ]);
-    expect(reader.zoneForRun).toHaveBeenCalledWith(10);
+    expect(reader.zoneForRun).toHaveBeenCalledTimes(12);
+    expect(reader.totalsForRun).toHaveBeenCalledWith(10, zone);
+    expect(reader.totalsForRun).toHaveBeenCalledWith(11, olderZone);
+    expect(zoneEntry(runs[1], first)?.zone).toEqual(olderZone);
     expect(reader.totalsForRun).toHaveBeenCalledTimes(12);
     expect(zoneEntry(runs[0], first)?.totals).toEqual(totals);
     expect(zoneEntry(runs[12], first)).toBeUndefined();
     const next = mockHistory(first);
     const complete = await syncZoneHistory(runs);
-    expect(next.zoneForRun).not.toHaveBeenCalled();
+    expect(next.zoneForRun).toHaveBeenCalledTimes(2);
     expect(next.totalsForRun).toHaveBeenCalledTimes(2);
     expect(next.totalsForRun).toHaveBeenCalledWith(23, zone);
     expect(Object.keys(complete?.runs ?? {})).toHaveLength(14);
   });
 
   it("invalidates edits, prunes removed runs, and remembers runs with zero time in the zone", async () => {
-    const saved = { fingerprint: "4000:1500", totals };
+    const saved = { fingerprint: "4000:1500", zone, totals };
     const reader = mockHistory({
-      version: 1,
-      zone,
+      version: 2,
       runs: { "1": saved, "2": saved, "3": { ...saved, totals: null }, "4": saved },
     });
     const updated = await syncZoneHistory([
@@ -77,13 +81,25 @@ describe("private Zone 2 history", () => {
       activity(3),
     ]);
     expect(reader.totalsForRun).toHaveBeenCalledExactlyOnceWith(1, zone);
-    expect(updated?.runs).toEqual({ "1": { fingerprint: "4100:1540", totals }, "3": { ...saved, totals: null } });
+    expect(updated?.runs).toEqual({ "1": { fingerprint: "4100:1540", zone, totals }, "3": { ...saved, totals: null } });
     expect(zoneEntry(activity(1), updated)).toBeUndefined();
     expect(put).toHaveBeenCalledWith(
-      "workouts-zone2.json",
+      "workouts-zone2-v2.json",
       expect.any(String),
       expect.objectContaining({ ifMatch: "version-tag", access: "private" }),
     );
+  });
+
+  it("skips streams for a missing zone or zero seconds and keeps processing later runs", async () => {
+    const reader = mockHistory(null);
+    reader.zoneForRun.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...zone, time: 0 });
+    const first = await syncZoneHistory([activity(1), activity(2), activity(3)]);
+    expect(reader.totalsForRun).toHaveBeenCalledExactlyOnceWith(3, zone);
+    expect(zoneEntry(activity(1), first)).toMatchObject({ zone: null, totals: null });
+    expect(zoneEntry(activity(2), first)).toMatchObject({ zone: { time: 0 }, totals: null });
+    const next = mockHistory(first);
+    await syncZoneHistory([activity(1), activity(2), activity(3)]);
+    expect(next.zoneForRun).not.toHaveBeenCalled();
   });
 
   it("persists completed work on rate limits and resumes without retrying already measured runs", async () => {

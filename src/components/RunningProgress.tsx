@@ -136,7 +136,6 @@ function ProgressDetails(props: DetailsProps) {
   const [flatOnly, setFlatOnly] = useState(false);
   const selected = selectComparison({ report, metric: metric.id, weeks, flatOnly });
   const { earlier, recent } = selected ?? {};
-  const { zone } = report;
   const missingData =
     metric.id === "pace"
       ? `Each ${WINDOW_WEEKS}-week period needs ${MIN_ZONE_MINUTES} minutes in Zone 2 across at least ${MIN_RUNS} runs.`
@@ -146,13 +145,10 @@ function ProgressDetails(props: DetailsProps) {
     <>
       <DialogTitle className="pr-10">{metric.label}</DialogTitle>
       <DialogDescription className="mt-2 text-sm text-foreground-muted">
-        {metric.id === "pace" && zone && (
+        {metric.id === "pace" && (
           <>
-            Average pace while moving at{" "}
-            <span className="whitespace-nowrap">
-              {zone.min}–{zone.max} bpm
-            </span>
-            . Each point combines only the time and distance in that range over {WINDOW_WEEKS} weeks.
+            Each point covers {WINDOW_WEEKS} weeks. Strava provides the heart rate limits and time in Zone 2 for each
+            run. We estimate pace from smoothed speed while moving in that zone.
           </>
         )}
         {metric.id === "efficiency" && (

@@ -3,12 +3,13 @@ import { z } from "zod";
 export const HeartRateRangeSchema = z
   .object({ min: z.int().positive(), max: z.int().positive() })
   .refine(({ min, max }) => min < max);
+export const ActivityZoneSchema = HeartRateRangeSchema.safeExtend({ time: z.int().nonnegative() });
 export type HeartRateRange = z.infer<typeof HeartRateRangeSchema>;
 
 const SampleSeries = z.object({ data: z.array(z.number()) });
 const StreamSchema = z.object({
   time: SampleSeries,
-  distance: SampleSeries,
+  velocity_smooth: SampleSeries,
   heartrate: SampleSeries,
   moving: z.object({ data: z.array(z.boolean()) }),
 });
@@ -20,12 +21,18 @@ export const ZoneTotalsSchema = z.object({
 });
 export type ZoneTotals = z.infer<typeof ZoneTotalsSchema>;
 
+export const ZoneMeasurementSchema = z.object({
+  zone: ActivityZoneSchema.nullable(),
+  totals: ZoneTotalsSchema.nullable(),
+});
+export type ZoneMeasurement = z.infer<typeof ZoneMeasurementSchema>;
+
 export function measureZonePace(streams: unknown, zone: HeartRateRange): ZoneTotals | null {
   const parsed = StreamSchema.safeParse(streams);
   if (!parsed.success) return null;
-  const { time, distance, heartrate, moving } = parsed.data;
+  const { time, velocity_smooth: speed, heartrate, moving } = parsed.data;
   const length = time.data.length;
-  if ([distance, heartrate, moving].some((stream) => stream.data.length !== length)) return null;
+  if ([speed, heartrate, moving].some((stream) => stream.data.length !== length)) return null;
 
   let seconds = 0;
   let meters = 0;
@@ -38,10 +45,11 @@ export function measureZonePace(streams: unknown, zone: HeartRateRange): ZoneTot
     const after = heartrate.data[i];
     if (!inZone(before) || !inZone(after)) continue;
     const elapsed = time.data[i] - time.data[i - 1];
-    const traveled = distance.data[i] - distance.data[i - 1];
-    if (elapsed <= 0 || elapsed > 10 || traveled < 0) continue;
+    // Cumulative distance can jump when a recording resumes. Use Strava’s smoothed speed in m/s.
+    const velocity = speed.data[i];
+    if (elapsed <= 0 || elapsed > 10 || velocity < 0) continue;
     seconds += elapsed;
-    meters += traveled;
+    meters += velocity * elapsed;
     beats += ((before + after) / 2) * (elapsed / 60);
   }
   if (!seconds || !meters) return null;

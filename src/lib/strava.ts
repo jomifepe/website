@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { decodePolyline, polylineToSvgPath } from "./polyline";
-import { HeartRateRangeSchema, measureZonePace, type HeartRateRange } from "./zone-pace";
+import { ActivityZoneSchema, measureZonePace, type HeartRateRange } from "./zone-pace";
 
 /** https://developers.strava.com/docs/reference/#api-models-SportType */
 const sportTypeValues = [
@@ -189,7 +189,7 @@ export async function fetchAllPublicActivities(perPage = 200) {
 const ActivityZonesSchema = z.array(
   z.object({
     type: z.string(),
-    distribution_buckets: z.array(z.object({ min: z.number(), max: z.number() })),
+    distribution_buckets: z.array(z.unknown()),
   }),
 );
 
@@ -210,10 +210,11 @@ export async function createZoneReader() {
     async zoneForRun(id: number) {
       const zones = ActivityZonesSchema.parse(await read(id, "zones"));
       const heartRate = zones.find((item) => item.type === "heartrate");
-      return HeartRateRangeSchema.parse(heartRate?.distribution_buckets[1]);
+      const zone = heartRate?.distribution_buckets[1];
+      return zone === undefined ? null : ActivityZoneSchema.parse(zone);
     },
     async totalsForRun(id: number, zone: HeartRateRange) {
-      const streams = await read(id, "streams?keys=time,distance,heartrate,moving&key_by_type=true");
+      const streams = await read(id, "streams?keys=time,velocity_smooth,heartrate,moving&key_by_type=true");
       return measureZonePace(streams, zone);
     },
   };

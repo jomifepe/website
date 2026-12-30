@@ -3,21 +3,17 @@ import { z } from "zod";
 
 import { computeSportSet, createZoneReader } from "./strava";
 import type { StoredActivity } from "./workouts-store";
-import { HeartRateRangeSchema, ZoneTotalsSchema } from "./zone-pace";
+import { ZoneMeasurementSchema } from "./zone-pace";
 
-const ZONE_BLOB_PATH = "workouts-zone2.json";
+const ZONE_BLOB_PATH = "workouts-zone2-v2.json";
 // Leave room for activity pages and best-effort details in Strava's 15-minute read budget.
-const STREAMS_PER_SYNC = 12;
+const RUNS_PER_SYNC = 12;
 
-const ZoneEntrySchema = z.object({
-  fingerprint: z.string(),
-  // A completed run can have no usable Zone 2 intervals. An absent entry still needs fetching.
-  totals: ZoneTotalsSchema.nullable(),
-});
+// Every completed run has an entry, even when Strava has no usable Zone 2 samples.
+const ZoneEntrySchema = ZoneMeasurementSchema.extend({ fingerprint: z.string() });
 
 export const ZoneHistorySchema = z.object({
-  version: z.literal(1),
-  zone: HeartRateRangeSchema,
+  version: z.literal(2),
   runs: z.record(z.string().regex(/^\d+$/), ZoneEntrySchema),
 });
 export type ZoneHistory = z.infer<typeof ZoneHistorySchema>;
@@ -73,25 +69,24 @@ export async function syncZoneHistory(activities: Activity[]) {
     else pending.push(activity);
   }
 
-  // Pin one range for the whole series. Changing HR targets mid-series distorts pace comparisons.
-  let zone = previous?.zone;
   if (pending.length) {
     try {
       const reader = await createZoneReader();
-      zone ??= await reader.zoneForRun(pending[0].stravaId);
-      for (const activity of pending.slice(0, STREAMS_PER_SYNC)) {
-        const totals = await reader.totalsForRun(activity.stravaId, zone);
-        runs[activity.stravaId] = { fingerprint: fingerprint(activity), totals };
+      for (const activity of pending.slice(0, RUNS_PER_SYNC)) {
+        const id = activity.stravaId;
+        const zone = await reader.zoneForRun(id);
+        const totals = zone?.time ? await reader.totalsForRun(id, zone) : null;
+        runs[id] = { fingerprint: fingerprint(activity), zone, totals };
       }
     } catch {
       // Stop on a failed request (including rate limits). Save completed work and retry next sync.
       console.warn("Zone 2 sync paused. Unfinished runs will be retried.");
     }
   }
-  if (!zone) return null;
+  if (!previous && !Object.keys(runs).length) return null;
   if (previous && !pending.length && Object.keys(runs).length === Object.keys(previous.runs).length) return previous;
 
-  const history = ZoneHistorySchema.parse({ version: 1, zone, runs });
+  const history = ZoneHistorySchema.parse({ version: 2, runs });
   await put(ZONE_BLOB_PATH, JSON.stringify(history), {
     access: "private",
     addRandomSuffix: false,

@@ -94,25 +94,25 @@ describe("running progress storage", () => {
 
     const initial = await loadRunningProgress();
     expect(initial?.series.length).toBeGreaterThan(0);
-    expect(initial?.version).toBe(5);
-    blobs.set("workouts-progress.json", JSON.stringify({ version: 4, through: "2026-11-20", series: [] }));
+    expect(initial?.version).toBe(6);
+    blobs.set("workouts-progress-v6.json", JSON.stringify({ version: 5, through: "2026-11-20", series: [] }));
     expect(await loadRunningProgress()).toEqual(initial);
     expect(put).not.toHaveBeenCalled();
 
     vi.mocked(fetchAllPublicActivities).mockResolvedValue(summaries);
-    const zoneForRun = vi.fn().mockResolvedValue({ min: 124, max: 153 });
+    const zoneForRun = vi.fn().mockResolvedValue({ min: 124, max: 153, time: 710 });
     const totalsForRun = vi.fn().mockResolvedValue({ seconds: 700, meters: 2000, beats: 1600 });
     vi.mocked(createZoneReader).mockResolvedValue({ zoneForRun, totalsForRun });
     await syncWorkoutsStore();
-    expect(zoneForRun).toHaveBeenCalledTimes(1);
+    expect(zoneForRun).toHaveBeenCalledTimes(3);
     expect(totalsForRun).toHaveBeenCalledTimes(3);
     expect(put).toHaveBeenCalledWith(
-      "workouts-zone2.json",
+      "workouts-zone2-v2.json",
       expect.any(String),
       expect.objectContaining({ access: "private", addRandomSuffix: false }),
     );
     expect(put).toHaveBeenCalledWith(
-      "workouts-progress.json",
+      "workouts-progress-v6.json",
       expect.any(String),
       expect.objectContaining({ access: "private" }),
     );
@@ -121,26 +121,26 @@ describe("running progress storage", () => {
     expect(report?.series.find((s) => s.metric === "pace")?.points.at(-1)).toMatchObject({
       pace: 350,
       count: 3,
-      zoneSeconds: 2100,
+      zoneSeconds: 2130,
     });
-    expect(blobs.get("workouts-progress.json")).not.toMatch(
+    expect(blobs.get("workouts-progress-v6.json")).not.toMatch(
       /stravaId|listFingerprint|fingerprint|routeSvgPaths|activities|slug|beats|meters/,
     );
     expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith("workouts-progress.json", { access: "private" });
+    expect(get).toHaveBeenCalledWith("workouts-progress-v6.json", { access: "private" });
     const site = await loadWorkoutsForSite();
     expect(Object.keys(site)).toEqual(["activities", "bestEfforts"]);
     const detail = storedToActivityDetail({ ...activities[0], listFingerprint: "sensitive" });
     expect(JSON.stringify({ site, detail })).not.toMatch(
-      /stravaId|listFingerprint|runBestEfforts|zoneTotals|sensitive/,
+      /stravaId|listFingerprint|runBestEfforts|zoneMeasurement|sensitive/,
     );
     expect(blobs.get("workouts-site.json")).not.toContain("zoneTotals");
-    blobs.delete("workouts-progress.json");
+    blobs.delete("workouts-progress-v6.json");
     expect(await loadRunningProgress()).toEqual(report);
     await syncWorkoutsStore();
     expect(totalsForRun).toHaveBeenCalledTimes(3);
     expect(createZoneReader).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(put).mock.calls.filter(([name]) => name === "workouts-zone2.json")).toHaveLength(1);
+    expect(vi.mocked(put).mock.calls.filter(([name]) => name === "workouts-zone2-v2.json")).toHaveLength(1);
   });
 
   it("keeps still-visible best efforts while newly discovered history is loading", async () => {

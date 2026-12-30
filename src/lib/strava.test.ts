@@ -129,6 +129,15 @@ describe("Strava history requests", () => {
     expect(api.mock.calls[5][0]).toContain("page=5&per_page=2");
   });
 
+  it("handles activities without heart rate zones", async () => {
+    mockStrava()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json([{ type: "heartrate", distribution_buckets: [] }]));
+    const reader = await createZoneReader();
+    expect(await reader.zoneForRun(15)).toBeNull();
+    expect(await reader.zoneForRun(16)).toBeNull();
+  });
+
   it("reads Zone 2 from heart-rate buckets and requests only the four required streams", async () => {
     const api = mockStrava()
       .mockResolvedValueOnce(
@@ -152,7 +161,7 @@ describe("Strava history requests", () => {
       .mockResolvedValueOnce(
         Response.json({
           time: { data: [0, 2] },
-          distance: { data: [0, 6] },
+          velocity_smooth: { data: [0, 3] },
           heartrate: { data: [140, 150] },
           moving: { data: [true, true] },
         }),
@@ -160,9 +169,10 @@ describe("Strava history requests", () => {
       .mockResolvedValueOnce(new Response(null, { status: 429 }));
     const reader = await createZoneReader();
     const zone = await reader.zoneForRun(15);
-    expect(zone).toEqual({ min: 124, max: 153 });
+    expect(zone).toEqual({ min: 124, max: 153, time: 900 });
+    if (!zone) throw new Error("Missing zone");
     expect(await reader.totalsForRun(15, zone)).toMatchObject({ seconds: 2, meters: 6 });
-    expect(api.mock.calls[2][0]).toContain("/15/streams?keys=time,distance,heartrate,moving&key_by_type=true");
+    expect(api.mock.calls[2][0]).toContain("/15/streams?keys=time,velocity_smooth,heartrate,moving&key_by_type=true");
     await expect(reader.totalsForRun(16, zone)).rejects.toThrow("429");
     expect(api).toHaveBeenCalledTimes(4);
   });

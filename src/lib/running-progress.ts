@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { SanitizedActivity } from "./strava";
-import { HeartRateRangeSchema, type HeartRateRange, type ZoneTotals } from "./zone-pace";
+import type { ZoneMeasurement } from "./zone-pace";
 
 const DAY = 86_400_000;
 export const WINDOW_WEEKS = 12;
@@ -36,15 +36,13 @@ const SeriesSchema = z.object({
 // Only the fields used by the chart cross the server boundary.
 export const RunningProgressSchema = z
   .object({
-    version: z.literal(5),
+    version: z.literal(6),
     through: z.iso.date(),
-    zone: HeartRateRangeSchema.optional(),
     series: z.array(SeriesSchema),
   })
-  .refine(({ series, zone }) =>
+  .refine(({ series }) =>
     series.every(
-      ({ metric, points }) =>
-        metric !== "pace" || (zone && points.every((point) => !point || point.zoneSeconds !== undefined)),
+      ({ metric, points }) => metric !== "pace" || points.every((point) => !point || point.zoneSeconds !== undefined),
     ),
   );
 
@@ -61,7 +59,7 @@ type Activity = Pick<
   | "total_elevation_gain"
   | "has_heartrate"
   | "average_heartrate"
-> & { zoneTotals?: ZoneTotals | null };
+> & { zoneMeasurement?: ZoneMeasurement };
 
 function getRuns(activities: Activity[], through: string) {
   const end = Date.parse(through);
@@ -80,7 +78,7 @@ function getRuns(activities: Activity[], through: string) {
       seconds: activity.moving_time,
       pace: activity.moving_time / km,
       heartRate,
-      zoneTotals: activity.zoneTotals,
+      zoneMeasurement: activity.zoneMeasurement,
     });
   }
   return runs;
@@ -110,16 +108,20 @@ function zonePacePoint(window: Run[]): ProgressPoint | null {
   let seconds = 0;
   let meters = 0;
   let beats = 0;
-  for (const { zoneTotals } of window) {
+  let zoneSeconds = 0;
+  for (const { zoneMeasurement } of window) {
     // Don't chart a partially backfilled period. A completed run with no time in zone is fine.
-    if (zoneTotals === undefined) return null;
-    if (zoneTotals === null) continue;
+    if (!zoneMeasurement) return null;
+    const { zone, totals } = zoneMeasurement;
+    if (!zone?.time || !totals) continue;
+    // Show Strava's own time in zone. Pace and HR use only intervals with paired samples.
+    zoneSeconds += zone.time;
     count++;
-    seconds += zoneTotals.seconds;
-    meters += zoneTotals.meters;
-    beats += zoneTotals.beats;
+    seconds += totals.seconds;
+    meters += totals.meters;
+    beats += totals.beats;
   }
-  if (count < MIN_RUNS || seconds < MIN_ZONE_MINUTES * 60) return null;
+  if (count < MIN_RUNS || Math.min(seconds, zoneSeconds) < MIN_ZONE_MINUTES * 60) return null;
 
   // Pool the intervals so a few seconds in zone don't count as much as an entire easy run.
   return {
@@ -127,11 +129,11 @@ function zonePacePoint(window: Run[]): ProgressPoint | null {
     pace: Math.round((seconds * 1000) / meters),
     heartRate: Math.round((beats * 60) / seconds),
     efficiency: Number((meters / beats).toFixed(2)),
-    zoneSeconds: seconds,
+    zoneSeconds,
   };
 }
 
-export function buildRunningProgress(activities: Activity[], through: string, zone?: HeartRateRange): ProgressReport {
+export function buildRunningProgress(activities: Activity[], through: string): ProgressReport {
   const runs = getRuns(activities, through);
   const series: ProgressReport["series"] = [];
   const oldest = runs.reduce((age, run) => Math.max(age, run.age), 0);
@@ -144,14 +146,12 @@ export function buildRunningProgress(activities: Activity[], through: string, zo
       return eligible.filter((run) => run.age >= offset && run.age < offset + WINDOW_WEEKS * 7);
     });
 
-    if (zone) {
-      const points = windows.map(zonePacePoint);
-      if (points.some(Boolean)) series.push({ metric: "pace", flatOnly, points });
-    }
+    const pace = windows.map(zonePacePoint);
+    if (pace.some(Boolean)) series.push({ metric: "pace", flatOnly, points: pace });
     const points = windows.map(efficiencyPoint);
     if (points.some(Boolean)) series.push({ metric: "efficiency", flatOnly, points });
   }
-  return RunningProgressSchema.parse({ version: 5, through, ...(zone && { zone }), series });
+  return RunningProgressSchema.parse({ version: 6, through, series });
 }
 
 type ComparisonOptions = {

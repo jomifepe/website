@@ -87,7 +87,10 @@ describe("buildRunningProgress", () => {
 const zone = { min: 124, max: 153 };
 
 function measuredRun(age: number, seconds = 600, meters = 1500, hr = 140) {
-  return { ...run(age), zoneTotals: { seconds, meters, beats: (seconds * hr) / 60 } };
+  return {
+    ...run(age),
+    zoneMeasurement: { zone: { ...zone, time: seconds }, totals: { seconds, meters, beats: (seconds * hr) / 60 } },
+  };
 }
 
 describe("Zone 2 pace", () => {
@@ -97,13 +100,12 @@ describe("Zone 2 pace", () => {
         { ...measuredRun(1, 1200, 4000, 150), average_heartrate: 170 },
         measuredRun(2, 300, 500, 140),
         measuredRun(3, 300, 500, 130),
-        { ...run(4), zoneTotals: null },
+        { ...run(4), zoneMeasurement: { zone: null, totals: null } },
         { ...run(5), has_heartrate: false },
       ],
       through,
-      zone,
     );
-    expect(report.zone).toEqual(zone);
+    expect(report).not.toHaveProperty("zone");
     expect(comparison(report, "pace")?.recent).toEqual({
       count: 3,
       pace: 360,
@@ -116,24 +118,31 @@ describe("Zone 2 pace", () => {
 
   it("never substitutes whole-run pace when a measurement is pending or the recorded range is missing", () => {
     const measured = [measuredRun(1), measuredRun(2), measuredRun(3)];
-    expect(comparison(buildRunningProgress(measured, through), "pace")).toBeUndefined();
+    expect(comparison(buildRunningProgress([run(1), run(2), run(3)], through), "pace")).toBeUndefined();
     const report = buildRunningProgress(
       [...measured, run(4), measuredRun(108), measuredRun(109), measuredRun(110)],
       through,
-      zone,
     );
     expect(comparison(report, "pace")?.recent).toBeNull();
     expect(comparison(report, "pace")?.earlier?.pace).toBe(400);
     expect(comparison(report, "efficiency")?.recent?.pace).toBe(300);
   });
 
+  it("shows reported zone time separately from the paired samples used to estimate pace", () => {
+    const runs = [measuredRun(1), measuredRun(2), measuredRun(3)];
+    runs[0].zoneMeasurement.zone = { min: 126, max: 156, time: 650 };
+    const report = buildRunningProgress(runs, through);
+    expect(comparison(report, "pace")?.recent).toMatchObject({ pace: 400, zoneSeconds: 1850 });
+    expect(JSON.stringify(report)).not.toMatch(/zoneMeasurement|fingerprint|"min"|"max"/);
+  });
+
   it("requires three contributing runs and at least twenty minutes in the zone per window", () => {
     const runs = [measuredRun(1, 600), measuredRun(2, 600)];
-    expect(comparison(buildRunningProgress(runs, through, zone), "pace")).toBeUndefined();
+    expect(comparison(buildRunningProgress(runs, through), "pace")).toBeUndefined();
     const short = [measuredRun(1, 399), measuredRun(2, 400), measuredRun(3, 400)];
-    expect(comparison(buildRunningProgress(short, through, zone), "pace")).toBeUndefined();
+    expect(comparison(buildRunningProgress(short, through), "pace")).toBeUndefined();
     const exact = [measuredRun(1, 400), measuredRun(2, 400), measuredRun(3, 400)];
-    expect(comparison(buildRunningProgress(exact, through, zone), "pace")?.recent?.count).toBe(3);
+    expect(comparison(buildRunningProgress(exact, through), "pace")?.recent?.count).toBe(3);
   });
 
   it("keeps all measured history available and applies the terrain filter to both metrics", () => {
@@ -147,7 +156,6 @@ describe("Zone 2 pace", () => {
         { ...measuredRun(1), total_elevation_gain: 51 },
       ],
       through,
-      zone,
     );
     for (const metric of ["pace", "efficiency"] as const) {
       expect(comparison(report, metric, "all")?.earlier?.count).toBe(3);
@@ -159,7 +167,7 @@ describe("Zone 2 pace", () => {
   });
 
   it("keeps identities, samples and private totals out of the public chart even if extra fields enter the cached report", () => {
-    const report = buildRunningProgress([measuredRun(1), measuredRun(2), measuredRun(3)], through, zone);
+    const report = buildRunningProgress([measuredRun(1), measuredRun(2), measuredRun(3)], through);
     const data = structuredClone(report);
     const point = data.series[0].points.at(-1);
     expect(point).toBeTruthy();
@@ -172,7 +180,9 @@ describe("Zone 2 pace", () => {
         slug: "secret",
       });
     expect(RunningProgressSchema.parse({ ...data, activities: ["secret"] })).toEqual(report);
-    expect(JSON.stringify(report)).not.toMatch(/zoneTotals|meters|beats|stravaId|fingerprint|routeSvgPaths|heartrate/);
+    expect(JSON.stringify(report)).not.toMatch(
+      /zoneMeasurement|meters|beats|stravaId|fingerprint|routeSvgPaths|heartrate/,
+    );
   });
 });
 
