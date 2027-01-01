@@ -6,6 +6,7 @@ import {
   formatRunValue,
   selectComparison,
   RunningProgressSchema,
+  STEP_WEEKS,
   type ProgressRange,
   type ProgressReport,
   type RunningMetric,
@@ -28,6 +29,58 @@ function run(age: number, pace = 300, heartRate = 150) {
 function comparison(report: ProgressReport, metric: RunningMetric, weeks: ProgressRange = 24, flatOnly = false) {
   return selectComparison({ report, metric, weeks, flatOnly });
 }
+
+function samplePoint(count: number, pace = 400) {
+  return { count, pace, heartRate: 145, efficiency: 1.03, zoneSeconds: 1800 };
+}
+
+describe("All history", () => {
+  it("uses the first sustained stretch for the chart, dates and comparison in both terrain modes", () => {
+    const baseline = samplePoint(7, 433);
+    const recent = samplePoint(40, 376);
+    const kept = [
+      baseline,
+      samplePoint(11),
+      samplePoint(21),
+      null,
+      ...Array.from({ length: 23 }, () => samplePoint(15)),
+      recent,
+    ];
+    const points = [samplePoint(5, 378), samplePoint(4, 381), null, ...kept];
+    for (const metric of ["pace", "efficiency"] as const) {
+      for (const flatOnly of [false, true]) {
+        const report = RunningProgressSchema.parse({
+          version: 6,
+          through: "2026-12-30",
+          series: [{ metric, flatOnly, points }],
+        });
+        const selected = comparison(report, metric, "all", flatOnly);
+        expect(selected).toEqual({ points: kept, earlier: baseline, recent });
+        expect(formatRunDate(report.through, (kept.length - 1) * STEP_WEEKS)).toBe("Dec 4, 2024");
+        expect(report.series[0].points).toEqual(points);
+      }
+    }
+  });
+
+  it("skips a brief cluster even if the rolling dates leave no gap, and preserves fixed ranges", () => {
+    const start = [
+      samplePoint(4),
+      samplePoint(4),
+      samplePoint(3),
+      samplePoint(3),
+      samplePoint(7),
+      samplePoint(8),
+      samplePoint(5),
+    ];
+    const kept = Array.from({ length: 17 }, () => samplePoint(6));
+    const points = [...start, ...kept];
+    const report: ProgressReport = { version: 6, through, series: [{ metric: "pace", flatOnly: false, points }] };
+    expect(comparison(report, "pace", "all")?.points).toEqual(kept);
+    expect(comparison(report, "pace", 104)?.points).toEqual(points);
+    expect(comparison(report, "pace", 52)?.points).toEqual(points.slice(-11));
+    expect(comparison(report, "pace", 24)?.points).toEqual(points.slice(-4));
+  });
+});
 
 describe("buildRunningProgress", () => {
   it("takes the median of individual meters per beat, independent of the median speed and HR", () => {

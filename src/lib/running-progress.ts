@@ -161,12 +161,26 @@ type ComparisonOptions = {
   flatOnly: boolean;
 };
 
+function consistentHistory(points: (ProgressPoint | null)[]) {
+  // A few early runs can appear in several overlapping windows as the report date moves.
+  // Require three consecutive windows with an average of at least one run every two weeks.
+  const minimumRuns = WINDOW_WEEKS / 2;
+  const requiredWindows = 3;
+  let consecutive = 0;
+  for (const [index, point] of points.entries()) {
+    consecutive = point && point.count >= minimumRuns ? consecutive + 1 : 0;
+    if (consecutive === requiredWindows) return points.slice(index + 1 - requiredWindows);
+  }
+  // Keep short histories visible until there's enough data to establish a baseline.
+  return points;
+}
+
 export function selectComparison(options: ComparisonOptions) {
   const { report, weeks, metric, flatOnly } = options;
   const series = report.series.find((item) => item.metric === metric && item.flatOnly === flatOnly);
   if (!series) return;
 
-  const points = weeks === "all" ? series.points : series.points.slice(-pointCount(weeks));
+  const points = weeks === "all" ? consistentHistory(series.points) : series.points.slice(-pointCount(weeks));
   if (!points.some(Boolean)) return;
   return { points, earlier: points[0], recent: points.at(-1) };
 }
