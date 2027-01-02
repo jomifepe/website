@@ -62,10 +62,11 @@ function Reading(props: { metric: Metric; point?: ProgressPoint | null }) {
   );
 }
 
-type DetailsProps = RangeProps & { report: ProgressReport; metric: Metric };
+type DetailsProps = { report: ProgressReport; metric: Metric };
 
 function ProgressDetails(props: DetailsProps) {
-  const { report, metric, weeks, onChange } = props;
+  const { report, metric } = props;
+  const [weeks, setWeeks] = useState<ProgressRange>("all");
   const [flatOnly, setFlatOnly] = useState(false);
   const selected = selectComparison({ report, metric: metric.id, weeks, flatOnly });
 
@@ -81,7 +82,7 @@ function ProgressDetails(props: DetailsProps) {
         {selected?.points.includes(null) && " Gaps mark periods with too few comparable runs."}
       </DialogDescription>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4">
-        <TimeRange weeks={weeks} onChange={onChange} />
+        <TimeRange weeks={weeks} onChange={setWeeks} />
         <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
           <input
             type="checkbox"
@@ -134,14 +135,13 @@ function ProgressDetails(props: DetailsProps) {
 
 export function RunningProgress(props: { report: ProgressReport }) {
   const { report } = props;
-  const [weeks, setWeeks] = useState<ProgressRange>("all");
   if (!report.series.length) return null;
   return (
     <Card className="card min-w-0 overflow-hidden tabular-nums">
       <h2 className="sr-only">Running progress</h2>
       <div className="grid grid-cols-2 divide-x divide-border md:grid-cols-1 md:divide-x-0 md:divide-y">
         {metrics.map((metric) => {
-          const selected = selectComparison({ report, metric: metric.id, weeks, flatOnly: false });
+          const selected = selectComparison({ report, metric: metric.id, weeks: "all", flatOnly: false });
           return (
             <Dialog key={metric.id}>
               <DialogTrigger asChild>
@@ -166,15 +166,14 @@ export function RunningProgress(props: { report: ProgressReport }) {
                 </button>
               </DialogTrigger>
               <DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto p-4 sm:p-6 tabular-nums">
-                <ProgressDetails report={report} metric={metric} weeks={weeks} onChange={setWeeks} />
+                <ProgressDetails report={report} metric={metric} />
               </DialogContent>
             </Dialog>
           );
         })}
       </div>
-      <div className="flex flex-col items-center border-t border-border pt-2 pb-1">
-        <span className="text-[11px] text-foreground-muted">{WINDOW_WEEKS}w median vs 2024–25</span>
-        <TimeRange weeks={weeks} onChange={setWeeks} />
+      <div className="border-t border-border py-2 text-center text-[11px] text-foreground-muted">
+        {WINDOW_WEEKS}w median vs 2024–25
       </div>
     </Card>
   );
