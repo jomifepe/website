@@ -1,9 +1,10 @@
 import { get, put } from "@vercel/blob";
 import { z } from "zod";
 
-import { syncActivityStreams, writeStreamCatalog } from "./activity-streams";
+import { readActivityStreams, streamPath, syncActivityStreams, writeStreamCatalog } from "./activity-streams";
 import { extractRunBestEfforts, reduceAllTimeBestEfforts, type BestEfforts } from "./best-efforts";
-import { buildRunningProgress, RunningProgressSchema } from "./running-progress";
+import { measureRunBands, RunBandsSchema } from "./run-bands";
+import { buildRunningProgress, RunningProgressSchema, type MeasuredRun } from "./running-progress";
 import {
   computeSportSet,
   createActivityReader,
@@ -13,15 +14,18 @@ import {
   sanitizeActivity,
   sanitizeActivityDetail,
   SportTypeSchema,
+  type StreamCatalogSchema,
   type SanitizedActivity,
   type SanitizedActivityDetail,
   type StravaActivity,
 } from "./strava";
-import { syncZoneHistory, zoneEntry, type ZoneHistory } from "./zone-store";
+import { syncZoneHistory } from "./zone-store";
 
 const WORKOUTS_BLOB_PATH = "workouts.json";
 // Keep progress out of the recent activity payload shared with the home page.
-const PROGRESS_BLOB_PATH = "workouts-progress-v6.json";
+const PROGRESS_BLOB_PATH = "workouts-progress-v7.json";
+const BAND_CACHE_PATH = "workouts-bands-v1.json";
+const BandCacheSchema = z.record(z.string(), RunBandsSchema);
 const SITE_BLOB_PATH = "workouts-site.json";
 // current week + last week + slack for the doc being up to a day old
 const SITE_WINDOW_DAYS = 15;
@@ -123,12 +127,52 @@ async function readSiteDocument(): Promise<SiteDocument | null> {
   return readPrivateJson(SITE_BLOB_PATH, SiteDocumentSchema);
 }
 
-function progressFromDocument(doc: WorkoutsDocument, history: ZoneHistory | null) {
-  const runs = doc.activities.map((activity) => ({
-    ...activity,
-    zoneMeasurement: zoneEntry(activity, history),
-  }));
-  return buildRunningProgress(runs, doc.updatedAt.slice(0, 10));
+type ProgressSource = {
+  catalog: z.infer<typeof StreamCatalogSchema>;
+  through: string;
+  save: boolean;
+  paths?: Map<number, string>;
+};
+
+export async function replayRunningProgress(source: ProgressSource) {
+  const { catalog, through, save, paths } = source;
+  const previous = (await readPrivateJson(BAND_CACHE_PATH, BandCacheSchema)) ?? {};
+  const cache: z.infer<typeof BandCacheSchema> = {};
+  const runs = catalog.filter(
+    (a) => a.sport_type === "Run" && a.distance > 0 && a.has_heartrate !== false && (a.average_heartrate ?? 0) > 0,
+  );
+  const measured: MeasuredRun[] = [];
+  let changed = false;
+  // Stream paths include the activity fingerprint. Only new or edited runs need decompression.
+  for (let i = 0; i < runs.length; i += 8) {
+    await Promise.all(
+      runs.slice(i, i + 8).map(async (run) => {
+        const key = streamPath(run);
+        const available = !paths || paths.get(run.id) === key;
+        if (available && !previous[key]) {
+          const streams = await readActivityStreams(key);
+          if (!streams) throw new Error("Missing archived run");
+          cache[key] = measureRunBands(streams);
+          changed = true;
+        } else if (available) {
+          cache[key] = previous[key];
+        }
+        measured.push({
+          date: run.start_date_local.slice(0, 10),
+          flat: run.total_elevation_gain <= run.distance / 100,
+          bands: cache[key] ?? null,
+        });
+      }),
+    );
+  }
+  const report = buildRunningProgress(measured, through);
+  if (save) {
+    if (changed || Object.keys(previous).length !== Object.keys(cache).length) {
+      await putPrivateJson(BAND_CACHE_PATH, cache);
+    }
+    await putPrivateJson(PROGRESS_BLOB_PATH, report);
+  }
+  return report;
 }
 
 export async function loadRunningProgress() {
@@ -264,8 +308,8 @@ export async function syncWorkoutsStore() {
   const reader = createActivityReader();
   const paths = await syncActivityStreams(summaries, reader);
   await writeStreamCatalog(summaries);
-  const history = await syncZoneHistory(doc.activities, paths, reader);
-  await putPrivateJson(PROGRESS_BLOB_PATH, progressFromDocument(doc, history));
+  await syncZoneHistory(doc.activities, paths, reader);
+  await replayRunningProgress({ catalog: summaries, through: doc.updatedAt.slice(0, 10), paths, save: true });
   return doc;
 }
 

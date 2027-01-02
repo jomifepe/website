@@ -1,28 +1,23 @@
-import type { ProgressPoint, RunningMetric } from "./running-progress";
+import type { ProgressPoint } from "./running-progress";
 
-// Use whole seconds, beats or hundredths of a meter so two ticks never round to the same label.
-function getScale(values: number[], metric: RunningMetric) {
-  const scale = metric === "efficiency" ? 100 : 1;
-  const min = Math.round(Math.min(...values) * scale);
-  const max = Math.round(Math.max(...values) * scale);
+// Work in tenths so small changes and negative results keep distinct grid labels.
+function getScale(values: number[]) {
+  const min = Math.round(Math.min(...values) * 10);
+  const max = Math.round(Math.max(...values) * 10);
   const interval = Math.max(1, Math.ceil((max - min) / 4));
-  const paceSteps = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120];
-  const step = metric === "pace" ? (paceSteps.find((n) => n >= interval) ?? interval) : interval;
+  const step = [1, 2, 5, 10, 20, 25, 50, 100, 150, 200, 300, 450, 600].find((n) => n >= interval) ?? interval;
   let low = Math.floor(min / step) * step;
   let high = Math.ceil(max / step) * step;
   if (high - low < 2 * step) {
-    low = Math.max(0, low - step);
+    low -= step;
     high += step;
   }
-  const position = (value: number) => {
-    const fraction = (value - low) / (high - low);
-    return (metric === "pace" ? fraction : 1 - fraction) * 100;
-  };
+  const position = (value: number) => (100 * (high - value)) / (high - low);
   const ticks = [];
   for (let value = low; value <= high; value += step) {
-    ticks.push({ value: value / scale, y: position(value) });
+    ticks.push({ value: value / 10, y: position(value) });
   }
-  return { ticks, y: (value: number) => position(Math.round(value * scale)) };
+  return { ticks, y: (value: number) => position(Math.round(value * 10)) };
 }
 
 // A horizontal tangent at each turning point keeps the curve within the observed values.
@@ -35,11 +30,11 @@ function slope(before: number | undefined, current: number, after: number | unde
   return Math.sign(incoming) * Math.min(Math.abs(incoming), Math.abs(outgoing));
 }
 
-export function plotRuns(points: (ProgressPoint | null)[], metric: RunningMetric) {
-  const values = points.flatMap((point) => (point ? [point[metric]] : []));
+export function plotRuns(points: (ProgressPoint | null)[]) {
+  const values = points.flatMap((point) => (point ? [point.value] : []));
   if (!values.length) return;
-  const { ticks, y } = getScale(values, metric);
-  const heights = points.map((point) => (point ? y(point[metric]) : undefined));
+  const { ticks, y } = getScale(values);
+  const heights = points.map((point) => (point ? y(point.value) : undefined));
   const step = 100 / Math.max(1, points.length - 1);
   const samples = [];
   let line = "";

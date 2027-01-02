@@ -4,12 +4,12 @@ import { TbArrowsDiagonal, TbMountain } from "react-icons/tb";
 import { RunChart, RunSparkline } from "~/components/RunChart";
 import { Card } from "~/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "~/components/ui/dialog";
-import { formatMovingTime } from "~/lib/format";
 import {
   formatRunValue,
-  MIN_RUN_MINUTES,
+  runValueLabel,
+  formatRunDate,
   MIN_RUNS,
-  MIN_ZONE_MINUTES,
+  STEP_WEEKS,
   RANGES,
   selectComparison,
   WINDOW_WEEKS,
@@ -17,11 +17,10 @@ import {
   type ProgressReport,
   type ProgressPoint,
 } from "~/lib/running-progress";
-import { cn } from "~/lib/utils";
 
 const metrics = [
-  { id: "pace", label: "Zone 2 pace", unit: "/km" },
-  { id: "efficiency", label: "Efficiency", unit: "m/beat" },
+  { id: "pace", label: "Pace at similar HR", band: "5 bpm", unit: "s/km" },
+  { id: "heartRate", label: "HR at similar pace", band: "15 s/km", unit: "bpm" },
 ] as const;
 type Metric = (typeof metrics)[number];
 type RangeProps = {
@@ -51,81 +50,15 @@ function TimeRange(props: RangeProps) {
   );
 }
 
-type SummaryProps = {
-  metric: Metric;
-  earlier?: ProgressPoint | null;
-  recent?: ProgressPoint | null;
-};
-
-function Change(props: { metric: Metric["id"]; earlier: number; recent: number }) {
-  const { metric, earlier, recent } = props;
-  const difference = recent - earlier;
-  const sign = difference > 0 ? "+" : "";
-  const delta = metric === "pace" ? `${difference}s` : `${((difference / earlier) * 100).toFixed(1)}%`;
-  const improved = metric === "pace" ? difference < 0 : difference > 0;
-  return (
-    <span
-      className={cn("text-xs font-medium text-foreground-muted", improved && "text-emerald-700 dark:text-emerald-400")}
-    >
-      <span className="sr-only">Change from the first {WINDOW_WEEKS} weeks </span>
-      {sign}
-      {delta.replace("-", "−")}
-    </span>
-  );
-}
-
-function Reading(props: SummaryProps) {
-  const { metric, earlier, recent } = props;
-  const { id, unit } = metric;
-  const current = recent?.[id];
-  const previous = earlier?.[id];
+function Reading(props: { metric: Metric; point?: ProgressPoint | null }) {
+  const { metric, point } = props;
+  if (!point) return <span className="text-[22px] leading-8">—</span>;
   return (
     <span className="flex items-baseline flex-wrap gap-x-1 tracking-tight">
-      <span className="sr-only">Last {WINDOW_WEEKS} weeks</span>
-      <span className="text-[22px] font-medium leading-8">{current ? formatRunValue(id, current) : "—"}</span>
-      <span className="text-xs text-foreground-muted max-[365px]:order-last max-[365px]:basis-full">{unit}</span>
-      {current && previous && (
-        <span className="ml-auto">
-          <Change metric={id} earlier={previous} recent={current} />
-        </span>
-      )}
+      <span className="sr-only">Last {WINDOW_WEEKS} weeks compared with 2024–25 </span>
+      <span className="text-[22px] font-medium leading-8">{Math.abs(point.value)}</span>
+      <span className="text-xs text-foreground-muted">{runValueLabel(metric.id, point.value)}</span>
     </span>
-  );
-}
-
-function ComparisonTable(props: SummaryProps) {
-  const { earlier, recent, metric } = props;
-  const pace = metric.id === "pace";
-  const labels = pace ? ["period", "runs", "in zone", "bpm", "min/km"] : ["period", "runs", "min/km", "bpm", "m/beat"];
-  return (
-    <table className="w-full text-right text-xs sm:text-sm">
-      <caption className="sr-only">
-        First and last {WINDOW_WEEKS} weeks for {metric.label}
-      </caption>
-      <thead className="text-foreground-muted">
-        <tr>
-          {labels.map((label) => (
-            <th scope="col" key={label} className="font-normal first:text-left pb-2">
-              {label}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {[earlier, recent].map((point, i) => (
-          <tr key={i} className="border-t border-foreground/10">
-            <th scope="row" className="text-left font-normal py-2">
-              {i === 0 ? "first" : "last"} {WINDOW_WEEKS}w
-            </th>
-            <td>{point?.count ?? "—"}</td>
-            {pace && <td>{point?.zoneSeconds ? formatMovingTime(point.zoneSeconds) : "—"}</td>}
-            {!pace && <td>{point ? formatRunValue("pace", point.pace) : "—"}</td>}
-            <td>{point?.heartRate ?? "—"}</td>
-            <td className="font-semibold">{point ? formatRunValue(metric.id, point[metric.id]) : "—"}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
   );
 }
 
@@ -135,28 +68,16 @@ function ProgressDetails(props: DetailsProps) {
   const { report, metric, weeks, onChange } = props;
   const [flatOnly, setFlatOnly] = useState(false);
   const selected = selectComparison({ report, metric: metric.id, weeks, flatOnly });
-  const { earlier, recent } = selected ?? {};
-  const missingData =
-    metric.id === "pace"
-      ? `Each ${WINDOW_WEEKS}-week period needs ${MIN_ZONE_MINUTES} minutes in Zone 2 across at least ${MIN_RUNS} runs.`
-      : `Each ${WINDOW_WEEKS}-week period needs at least ${MIN_RUNS} runs with heart rate data.`;
 
   return (
     <>
-      <DialogTitle className="pr-10">{metric.label}</DialogTitle>
+      <DialogTitle className="pr-10">
+        {metric.label} ({metric.unit})
+      </DialogTitle>
       <DialogDescription className="mt-2 text-sm text-foreground-muted">
-        {metric.id === "pace" && (
-          <>
-            Each point covers {WINDOW_WEEKS} weeks. Strava provides the heart rate limits and time in Zone 2 for each
-            run. We estimate pace from smoothed speed while moving in that zone.
-          </>
-        )}
-        {metric.id === "efficiency" && (
-          <>
-            Median distance per heartbeat over {WINDOW_WEEKS} weeks, using each run’s moving speed and average heart
-            rate. Runs must last at least {MIN_RUN_MINUTES} minutes.
-          </>
-        )}
+        Each point compares the previous {WINDOW_WEEKS} weeks with your 2024–25 medians in matching {metric.band} bands.
+        Higher is better. Each run counts once, using steady, nearly flat five-minute stretches after a 10-minute
+        warm-up.
         {selected?.points.includes(null) && " Gaps mark periods with too few comparable runs."}
       </DialogDescription>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4">
@@ -175,8 +96,37 @@ function ProgressDetails(props: DetailsProps) {
         <RunChart key={`${weeks}-${flatOnly}`} points={selected.points} metric={metric.id} through={report.through} />
       )}
       <div aria-live="polite">
-        {(!earlier || !recent) && <p className="my-4 text-sm text-foreground-muted">{missingData}</p>}
-        {selected && <ComparisonTable metric={metric} earlier={earlier} recent={recent} />}
+        {selected && (
+          <table className="w-full text-right text-xs sm:text-sm">
+            <caption className="sr-only">First and last readings for {metric.label}</caption>
+            <thead className="text-foreground-muted">
+              <tr>
+                {["Ending", "Runs", "Bands", "vs 2024–25"].map((label) => (
+                  <th scope="col" key={label} className="font-normal first:text-left pb-2">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[selected.earlier, selected.recent].map((point, i) => (
+                <tr key={i} className="border-t border-foreground/10">
+                  <th scope="row" className="text-left font-normal py-2">
+                    {formatRunDate(report.through, i === 0 ? (selected.points.length - 1) * STEP_WEEKS : 0)}
+                  </th>
+                  <td>{point?.count ?? "—"}</td>
+                  <td>{point?.bands ?? "—"}</td>
+                  <td className="font-medium">{point ? formatRunValue(metric.id, point.value) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {(!selected?.earlier || !selected.recent) && (
+          <p className="my-4 text-sm text-foreground-muted">
+            Each point needs at least {MIN_RUNS} runs across two or more bands.
+          </p>
+        )}
       </div>
     </>
   );
@@ -184,7 +134,7 @@ function ProgressDetails(props: DetailsProps) {
 
 export function RunningProgress(props: { report: ProgressReport }) {
   const { report } = props;
-  const [weeks, setWeeks] = useState<ProgressRange>(52);
+  const [weeks, setWeeks] = useState<ProgressRange>("all");
   if (!report.series.length) return null;
   return (
     <Card className="card min-w-0 overflow-hidden tabular-nums">
@@ -199,7 +149,7 @@ export function RunningProgress(props: { report: ProgressReport }) {
                   type="button"
                   className="group flex min-w-0 flex-col gap-1 py-4 px-3 min-[380px]:px-4 cursor-pointer text-left hover:bg-foreground/4 active:bg-foreground/7 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-foreground motion-safe:transition-colors"
                 >
-                  <span className="flex items-center justify-between text-sm font-medium max-[360px]:text-[13px]">
+                  <span className="flex items-center justify-between gap-1 text-[13px] font-medium tracking-tight max-[365px]:text-xs">
                     {metric.label}
                     <TbArrowsDiagonal
                       size={14}
@@ -207,7 +157,7 @@ export function RunningProgress(props: { report: ProgressReport }) {
                       className="shrink-0 text-foreground/45 group-hover:text-foreground motion-safe:transition motion-safe:group-hover:scale-110"
                     />
                   </span>
-                  <Reading metric={metric} earlier={selected?.earlier} recent={selected?.recent} />
+                  <Reading metric={metric} point={selected?.recent} />
                   {selected ? (
                     <RunSparkline points={selected.points} metric={metric.id} />
                   ) : (
@@ -222,7 +172,8 @@ export function RunningProgress(props: { report: ProgressReport }) {
           );
         })}
       </div>
-      <div className="flex justify-center border-t border-border py-1">
+      <div className="flex flex-col items-center border-t border-border pt-2 pb-1">
+        <span className="text-[11px] text-foreground-muted">{WINDOW_WEEKS}w median vs 2024–25</span>
         <TimeRange weeks={weeks} onChange={setWeeks} />
       </div>
     </Card>

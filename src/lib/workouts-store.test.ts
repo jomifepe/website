@@ -81,7 +81,7 @@ describe("running progress storage", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const updatedAt = now.toISOString();
-    const summaries = [2, 4, 6].map((days) => ({
+    const summaries = [2, 4, 6, 8, 10, 380, 382, 384, 386, 388].map((days) => ({
       id: days,
       sport_type: "Run" as const,
       start_date_local: new Date(Date.now() - days * 86_400_000).toISOString(),
@@ -103,12 +103,12 @@ describe("running progress storage", () => {
 
     expect(await loadRunningProgress()).toBeNull();
     expect(await loadWorkoutsForSite()).toEqual({ activities: [], bestEfforts: null });
-    blobs.set("workouts-progress-v6.json", JSON.stringify({ version: 5, through: "2026-11-20", series: [] }));
+    blobs.set("workouts-progress-v7.json", JSON.stringify({ version: 5, through: "2026-11-20", series: [] }));
     expect(await loadRunningProgress()).toBeNull();
     expect(vi.mocked(get).mock.calls.map(([path]) => path)).toEqual([
-      "workouts-progress-v6.json",
+      "workouts-progress-v7.json",
       "workouts-site.json",
-      "workouts-progress-v6.json",
+      "workouts-progress-v7.json",
     ]);
     expect(list).not.toHaveBeenCalled();
     expect(put).not.toHaveBeenCalled();
@@ -116,37 +116,38 @@ describe("running progress storage", () => {
     vi.mocked(fetchAllPublicActivities).mockResolvedValue(summaries);
     const zoneForRun = vi.fn().mockResolvedValue({ min: 124, max: 153, time: 710 });
     const streamsForActivity = vi.fn().mockResolvedValue({
-      time: { data: Array.from({ length: 71 }, (_, i) => 10 * i) },
-      velocity_smooth: { data: Array(71).fill(1000 / 350) },
-      heartrate: { data: Array(71).fill(140) },
-      moving: { data: Array(71).fill(true) },
+      time: { data: Array.from({ length: 121 }, (_, i) => 10 * i) },
+      velocity_smooth: { data: Array.from({ length: 121 }, (_, i) => (i <= 90 ? 2.5 : 2)) },
+      heartrate: { data: Array.from({ length: 121 }, (_, i) => (i <= 90 ? 140 : 150)) },
+      moving: { data: Array(121).fill(true) },
+      altitude: { data: Array(121).fill(10) },
     });
     vi.mocked(createActivityReader).mockReturnValue({ zoneForRun, streamsForActivity });
     await syncWorkoutsStore();
-    expect(zoneForRun).toHaveBeenCalledTimes(3);
-    expect(streamsForActivity).toHaveBeenCalledTimes(3);
+    expect(zoneForRun).toHaveBeenCalledTimes(10);
+    expect(streamsForActivity).toHaveBeenCalledTimes(10);
     expect(put).toHaveBeenCalledWith(
       "workouts-zone2-v2.json",
       expect.any(String),
       expect.objectContaining({ access: "private", addRandomSuffix: false }),
     );
     expect(put).toHaveBeenCalledWith(
-      "workouts-progress-v6.json",
+      "workouts-progress-v7.json",
       expect.any(String),
       expect.objectContaining({ access: "private" }),
     );
     vi.mocked(get).mockClear();
     const report = await loadRunningProgress();
     expect(report?.series.find((s) => s.metric === "pace")?.points.at(-1)).toMatchObject({
-      pace: 350,
-      count: 3,
-      zoneSeconds: 2130,
+      value: 0,
+      count: 5,
+      bands: 2,
     });
-    expect(blobs.get("workouts-progress-v6.json")).not.toMatch(
+    expect(blobs.get("workouts-progress-v7.json")).not.toMatch(
       /stravaId|listFingerprint|fingerprint|routeSvgPaths|activities|slug|beats|meters/,
     );
     expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith("workouts-progress-v6.json", { access: "private" });
+    expect(get).toHaveBeenCalledWith("workouts-progress-v7.json", { access: "private" });
     const site = await loadWorkoutsForSite();
     expect(Object.keys(site)).toEqual(["activities", "bestEfforts"]);
     const detail = storedToActivityDetail({ ...activities[0], listFingerprint: "sensitive" });
@@ -154,11 +155,13 @@ describe("running progress storage", () => {
       /stravaId|listFingerprint|runBestEfforts|zoneMeasurement|sensitive/,
     );
     expect(blobs.get("workouts-site.json")).not.toContain("zoneTotals");
-    blobs.delete("workouts-progress-v6.json");
+    blobs.delete("workouts-progress-v7.json");
     expect(await loadRunningProgress()).toBeNull();
+    vi.mocked(get).mockClear();
     await syncWorkoutsStore();
-    expect(streamsForActivity).toHaveBeenCalledTimes(3);
-    expect(zoneForRun).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(get).mock.calls.some(([path]) => path.startsWith("activity-streams/v1/"))).toBe(false);
+    expect(streamsForActivity).toHaveBeenCalledTimes(10);
+    expect(zoneForRun).toHaveBeenCalledTimes(10);
     expect(await loadRunningProgress()).toEqual(report);
     expect(vi.mocked(put).mock.calls.filter(([name]) => name === "workouts-zone2-v2.json")).toHaveLength(1);
   });

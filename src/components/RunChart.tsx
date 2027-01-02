@@ -16,8 +16,8 @@ type ChartData = {
   points: (ProgressPoint | null)[];
 };
 
-const labels = { pace: "Zone 2 pace", efficiency: "median efficiency" };
-const colors = { pace: "text-orange-600 dark:text-orange-400", efficiency: "text-teal-700 dark:text-teal-400" };
+const labels = { pace: "pace at similar heart rates", heartRate: "heart rate at similar paces" };
+const colors = { pace: "text-orange-600 dark:text-orange-400", heartRate: "text-teal-700 dark:text-teal-400" };
 
 type TrendLineProps = {
   plot: NonNullable<ReturnType<typeof plotRuns>>;
@@ -52,7 +52,7 @@ function TrendLine(props: TrendLineProps) {
       </svg>
       {plot.samples.map(({ index, x, y, isolated }) => {
         const active = index === cursor;
-        if (compact && !active && !isolated) return null;
+        if (!active && !isolated) return null;
         return (
           <g key={index}>
             {active && inspecting && (
@@ -76,7 +76,7 @@ function TrendLine(props: TrendLineProps) {
 
 export function RunSparkline(props: ChartData) {
   const { points, metric } = props;
-  const plot = plotRuns(points, metric);
+  const plot = plotRuns(points);
   if (!plot) return null;
   return (
     <span className="relative block h-12 ml-0.5 mr-1.5 my-2">
@@ -96,7 +96,7 @@ function DateAxis(props: { through: string; span: number }) {
           style={{ left: `${at * 100}%` }}
           className={cn("absolute hidden -translate-x-1/2", at === 0.5 ? "min-[420px]:block" : "sm:block")}
         >
-          {formatRunDate(through, (1 - at) * span, span < 52)}
+          {formatRunDate(through, (1 - at) * span, span < 52 || at !== 0.5)}
         </span>
       ))}
       <span>{formatRunDate(through, 0)}</span>
@@ -104,15 +104,14 @@ function DateAxis(props: { through: string; span: number }) {
   );
 }
 
-function reading(point: ProgressPoint) {
-  const pace = `${formatRunValue("pace", point.pace)}/km`;
-  return `${pace} · ${point.heartRate} bpm · ${point.efficiency.toFixed(2)} m/beat`;
+function reading(point: ProgressPoint, metric: RunningMetric) {
+  return `${formatRunValue(metric, point.value)} · ${point.count} runs · ${point.bands} bands`;
 }
 
 export function RunChart(props: ChartData & { through: string }) {
   const { metric, points, through } = props;
   const [selected, setSelected] = useState<number>();
-  const plot = plotRuns(points, metric);
+  const plot = plotRuns(points);
   if (!plot) return null;
 
   const last = points.length - 1;
@@ -120,7 +119,7 @@ export function RunChart(props: ChartData & { through: string }) {
   const active = points[cursor];
   const date = formatRunDate(through, (last - cursor) * STEP_WEEKS);
   const period = `${WINDOW_WEEKS} weeks ending ${date}`;
-  const description = active ? `${period} · ${active.count} runs · ${reading(active)}` : `${period} · No matching data`;
+  const description = active ? `${period} · ${reading(active, metric)}` : `${period} · No matching data`;
   const focusX = (cursor / Math.max(1, last)) * 100;
 
   const inspect = (event: PointerEvent<HTMLDivElement>) => {
@@ -155,7 +154,7 @@ export function RunChart(props: ChartData & { through: string }) {
   };
 
   return (
-    <div className="ml-10 mr-2 mt-8 mb-4 text-[13px] leading-5 text-foreground-muted">
+    <div className="ml-10 mr-2 mt-8 mb-4 text-xs sm:text-[13px] leading-5 text-foreground-muted">
       <div
         role="slider"
         tabIndex={0}
@@ -178,10 +177,16 @@ export function RunChart(props: ChartData & { through: string }) {
         {plot.ticks.map((tick) => (
           <div
             key={tick.value}
-            className="absolute w-full border-t border-dashed border-foreground/13"
+            className={cn(
+              "absolute w-full border-t",
+              tick.value === 0 ? "border-foreground/40" : "border-dashed border-foreground/13",
+            )}
             style={{ top: `${tick.y}%` }}
           >
-            <span className="absolute right-full -translate-y-1/2 pr-3">{formatRunValue(metric, tick.value)}</span>
+            <span className="absolute right-full -translate-y-1/2 pr-3">
+              {tick.value > 0 && "+"}
+              {tick.value}
+            </span>
           </div>
         ))}
         <TrendLine plot={plot} metric={metric} cursor={cursor} inspecting={selected !== undefined} />
@@ -197,8 +202,10 @@ export function RunChart(props: ChartData & { through: string }) {
             <div className="font-medium">{period}</div>
             {active ? (
               <>
-                <div>{reading(active)}</div>
-                <div className="text-foreground-muted">{active.count} runs</div>
+                <div>{formatRunValue(metric, active.value)}</div>
+                <div className="text-foreground-muted">
+                  {active.count} runs · {active.bands} bands
+                </div>
               </>
             ) : (
               <div>No matching data</div>
